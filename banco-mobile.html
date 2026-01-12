@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Banco Devito</title>
+
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs/qrcode.min.js"></script>
+<script src="https://unpkg.com/html5-qrcode"></script>
+
+<style>
+body {
+  background:#0b0b0b;
+  color:white;
+  font-family:Arial;
+  padding:15px;
+}
+h1 { text-align:center; }
+.card {
+  border:1px solid #333;
+  padding:15px;
+  margin-bottom:15px;
+  border-radius:10px;
+}
+button {
+  padding:12px;
+  width:100%;
+  margin-top:8px;
+  font-size:16px;
+}
+input {
+  padding:10px;
+  width:100%;
+  margin-top:5px;
+  font-size:16px;
+}
+.hist {
+  font-size:14px;
+  border-bottom:1px solid #222;
+  padding:6px 0;
+}
+#scanner {
+  margin-top:10px;
+  height:260px;
+}
+#scanner video {
+  width:100% !important;
+  border-radius:10px;
+}
+</style>
+</head>
+<body>
+
+<h1>🏦 Banco Devito</h1>
+
+<audio id="sndPago" src="https://assets.mixkit.co/active_storage/sfx/2019/2019-preview.mp3"></audio>
+
+<div class="card">
+  <p>Saldo: <b><span id="saldo">0</span> coins</b></p>
+  <p>Límite diario: <b><span id="limite">0</span></b></p>
+</div>
+
+<div class="card">
+  <p>Tarjeta:</p>
+  <h2 id="tarjeta"></h2>
+  <div id="qr"></div>
+</div>
+
+<div class="card">
+  <button onclick="recibir()">📥 Recibir dinero</button>
+  <button onclick="enviarVista()">📤 Enviar dinero</button>
+</div>
+
+<div class="card" id="zona"></div>
+
+<div class="card">
+  <h3>📜 Historial</h3>
+  <div id="historial"></div>
+</div>
+
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyDeUQx95EfJgmNeyh_L2Cnzqmm37emwJhw",
+  authDomain: "bancodevito.firebaseapp.com",
+  databaseURL: "https://bancodevito-default-rtdb.firebaseio.com",
+  projectId: "bancodevito",
+  storageBucket: "bancodevito.firebasestorage.app",
+  messagingSenderId: "320174153968",
+  appId: "1:320174153968:web:e73d3211800604d186a235"
+};
+firebase.initializeApp(firebaseConfig);
+
+const auth = firebase.auth();
+const db = firebase.database();
+
+let cuenta="";
+let tarjetaActual="";
+let scanner=null;
+const limiteDiario=5000;
+
+auth.onAuthStateChanged(user=>{
+  if(!user) return location.href="login.html";
+
+  db.ref("usuarios/"+user.uid).once("value").then(s=>{
+    cuenta=s.val().cuenta;
+
+    db.ref("cuentas/"+cuenta+"/saldo").on("value",v=>{
+      saldo.innerText=v.val()||0;
+    });
+
+    db.ref("limites/"+cuenta).once("value").then(l=>{
+      if(!l.exists())
+        db.ref("limites/"+cuenta).set({restante:limiteDiario});
+      limite.innerText=l.val()?.restante ?? limiteDiario;
+    });
+
+    const tRef=db.ref("tarjetas").orderByChild("cuenta").equalTo(cuenta);
+    tRef.once("value").then(r=>{
+      if(r.exists()){
+        r.forEach(x=>tarjetaActual=x.key);
+      }else{
+        tarjetaActual="DEV-"+Math.floor(100000+Math.random()*900000);
+        db.ref("tarjetas/"+tarjetaActual).set({cuenta});
+      }
+      mostrarTarjeta();
+    });
+
+    cargarHistorial();
+  });
+});
+
+function mostrarTarjeta(){
+  tarjeta.innerText=tarjetaActual;
+  qr.innerHTML="";
+  new QRCode("qr",JSON.stringify({tarjeta:tarjetaActual}));
+}
+
+function recibir(){
+  zona.innerHTML=`
+    <h3>📥 Recibir dinero</h3>
+    <h2>${tarjetaActual}</h2>
+    <div id="qrRec"></div>
+  `;
+  new QRCode("qrRec",JSON.stringify({tarjeta:tarjetaActual}));
+}
+
+function enviarVista(){
+  zona.innerHTML=`
+    <h3>📤 Enviar dinero</h3>
+    <label>Monto</label>
+    <input id="monto" type="number">
+    <label>PIN</label>
+    <input id="pin" type="password">
+    <button onclick="activarScanner()">📷 Escanear QR</button>
+    <div id="scanner"></div>
+    <label>Tarjeta destino</label>
+    <input id="destino">
+    <button onclick="enviar()">Confirmar pago</button>
+  `;
+}
+
+function activarScanner(){
+  const cont=document.getElementById("scanner");
+  cont.innerHTML="";
+
+  if(scanner){
+    scanner.stop();
+    scanner=null;
+  }
+
+  scanner=new Html5Qrcode("scanner");
+  scanner.start(
+    {facingMode:"environment"},
+    {fps:10,qrbox:220},
+    txt=>{
+      try{
+        const d=JSON.parse(txt);
+        if(d.tarjeta){
+          destino.value=d.tarjeta;
+          scanner.stop();
+          scanner=null;
+        }
+      }catch(e){}
+    }
+  ).catch(()=>{
+    alert("❌ No se pudo abrir la cámara.\n\nLa página DEBE estar en HTTPS.");
+    scanner=null;
+  });
+}
+
+function enviar(){
+  const m=parseInt(monto.value);
+  const p=pin.value;
+  const d=destino.value;
+  if(!m||!p||!d) return alert("Datos incompletos");
+
+  auth.currentUser.reauthenticateWithCredential(
+    firebase.auth.EmailAuthProvider.credential(
+      cuenta+"@devito.game",p
+    )
+  ).then(()=>{
+    db.ref("limites/"+cuenta+"/restante").once("value").then(l=>{
+      if(l.val()<m) return alert("Límite diario excedido");
+
+      db.ref("tarjetas/"+d).once("value").then(t=>{
+        if(!t.exists()) return alert("Tarjeta inválida");
+
+        const cDest=t.val().cuenta;
+        const o=db.ref("cuentas/"+cuenta+"/saldo");
+        const de=db.ref("cuentas/"+cDest+"/saldo");
+
+        o.once("value").then(s=>{
+          if(s.val()<m) return alert("Saldo insuficiente");
+
+          o.set(s.val()-m);
+          de.once("value").then(v=>de.set((v.val()||0)+m));
+          db.ref("limites/"+cuenta+"/restante").set(l.val()-m);
+
+          db.ref("historial/"+cuenta).push({
+            de:cDest,monto:m,fecha:Date.now()
+          });
+
+          sndPago.play();
+          zona.innerHTML="";
+        });
+      });
+    });
+  }).catch(()=>alert("PIN incorrecto"));
+}
+
+function cargarHistorial(){
+  db.ref("historial/"+cuenta).limitToLast(10).on("child_added",s=>{
+    const d=s.val();
+    historial.innerHTML=
+      `<div class="hist">➡️ ${d.de} | ${d.monto} | ${new Date(d.fecha).toLocaleString()}</div>`+
+      historial.innerHTML;
+  });
+}
+</script>
+
+</body>
+</html>
+
